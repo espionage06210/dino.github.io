@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>小恐龍遊戲 - 修正版</title>
+    <style>
+        :root {
+            --bg-color: #f7f7f7;
+            --text-color: #535353;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: "Segoe UI", Tahoma, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+            touch-action: manipulation;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100%;
+            max-width: 800px;
+            height: 200px;
+            border-bottom: 2px solid #535353;
+            background-color: var(--bg-color);
+        }
+
+        canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+
+        #ui-layer {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            text-align: right;
+            font-family: 'Courier New', Courier, monospace;
+            font-size: 1.1rem;
+            font-weight: bold;
+            pointer-events: none;
+        }
+
+        #coin-display { color: #d4af37; font-size: 0.9rem; }
+
+        #timers-container {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            pointer-events: none;
+        }
+
+        .timer-item {
+            font-weight: bold;
+            font-size: 0.9rem;
+            padding: 2px 8px;
+            border-radius: 4px;
+            background: rgba(255,255,255,0.7);
+        }
+
+        #gun-timer-ui { color: #e74c3c; display: none; }
+
+        #overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: rgba(247, 247, 247, 0.9);
+            z-index: 10;
+        }
+
+        .btn-group { display: flex; gap: 10px; margin-top: 15px; }
+
+        button {
+            padding: 10px 20px;
+            background: #535353;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 1rem;
+        }
+
+        button:hover { background: #333; }
+
+        #closet-modal {
+            position: fixed;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 95%; max-width: 450px;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 5px 25px rgba(0,0,0,0.3);
+            display: none;
+            z-index: 100;
+        }
+
+        .closet-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 15px 0; }
+        .item-card { border: 2px solid #eee; border-radius: 6px; padding: 12px; text-align: center; cursor: pointer; font-size: 0.85rem; transition: all 0.2s; }
+        .item-card.active { border-color: #535353; background: #f0f0f0; font-weight: bold; }
+
+        @keyframes flash {
+            0%, 50%, 100% { opacity: 1; }
+            25%, 75% { opacity: 0; }
+        }
+        .flashing { animation: flash 0.8s ease-in-out; }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <div id="timers-container">
+            <div id="gun-timer-ui" class="timer-item">🔫 射擊模式: <span id="gun-sec">10</span>s</div>
+        </div>
+        <div id="ui-layer">
+            <div id="score-board">HI 00000 00000</div>
+            <div id="coin-display">🪙 <span id="coin-count">0</span></div>
+        </div>
+        <canvas id="gameCanvas"></canvas>
+        <div id="overlay">
+            <h1>G A M E  O V E R</h1>
+            <div class="btn-group">
+                <button id="restart-btn">重新開始</button>
+                <button id="open-closet-btn">👗 衣櫥系統</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="closet-modal">
+        <h3>小恐龍精品衣櫥</h3>
+        <p style="font-size: 0.9rem; color: #666;">每 100 公尺送 100 元！ 🪙 <span id="modal-coin-count">0</span></p>
+        <div class="closet-grid" id="closet-items"></div>
+        <button style="width:100%; margin-top: 10px;" id="close-closet-btn">確認並返回</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const overlay = document.getElementById('overlay');
+        const restartBtn = document.getElementById('restart-btn');
+        const openClosetBtn = document.getElementById('open-closet-btn');
+        const closeClosetBtn = document.getElementById('close-closet-btn');
+        const closetModal = document.getElementById('closet-modal');
+        const scoreBoard = document.getElementById('score-board');
+        const coinCountSpan = document.getElementById('coin-count');
+        const gunTimerUI = document.getElementById('gun-timer-ui');
+        const gunSecSpan = document.getElementById('gun-sec');
+
+        const spriteSheet = new Image();
+        spriteSheet.src = 'https://raw.githubusercontent.com/wayou/t-rex-runner/gh-pages/assets/default_100_percent/100-offline-sprite.png';
+
+        function resize() {
+            canvas.width = canvas.offsetWidth;
+            canvas.height = canvas.offsetHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        let gameState = {
+            coins: parseInt(localStorage.getItem('dino_coins')) || 0,
+            ownedItems: JSON.parse(localStorage.getItem('dino_owned')) || ['default'],
+            equipped: localStorage.getItem('dino_equipped') || 'default'
+        };
+
+        const SHOP_ITEMS = [
+            { id: 'default', name: '經典像素', price: 0, filter: 'none' },
+            { id: 'red', name: '烈焰紅', price: 100, filter: 'sepia(1) saturate(5) hue-rotate(-50deg)' },
+            { id: 'blue', name: '海洋藍', price: 100, filter: 'sepia(1) saturate(5) hue-rotate(180deg)' },
+            { id: 'bow', name: '粉紅蝴蝶結', price: 150, filter: 'none', extra: 'bow' },
+            { id: 'sunglasses', name: '特務墨鏡', price: 250, filter: 'none', extra: 'glasses' },
+            { id: 'hat', name: '紳士高帽', price: 500, filter: 'none', extra: 'hat' }
+        ];
+
+        const SPRITES = {
+            DINO_IDLE: { x: 848, y: 2, w: 44, h: 47 }, 
+            DINO_RUN1: { x: 892, y: 2, w: 44, h: 47 },
+            DINO_RUN2: { x: 936, y: 2, w: 44, h: 47 },
+            DINO_CRASH: { x: 980, y: 2, w: 44, h: 47 },
+            DINO_DUCK1: { x: 1112, y: 19, w: 59, h: 30 },
+            DINO_DUCK2: { x: 1171, y: 19, w: 59, h: 30 },
+            CACTUS_S: { x: 228, y: 2, w: 17, h: 35 },
+            CACTUS_L: { x: 332, y: 2, w: 25, h: 50 },
+            BIRD1: { x: 134, y: 2, w: 46, h: 40 },
+            BIRD2: { x: 180, y: 2, w: 46, h: 40 },
+            GROUND: { x: 2, y: 54, w: 1200, h: 12 },
+            CLOUD: { x: 86, y: 2, w: 46, h: 14 }
+        };
+
+        let score = 0, scoreCounter = 0, highScore = 0;
+        let gameSpeed = 6, isGameOver = false, animationId;
+        let obstacles = [], groundX = 0;
+        let powerups = [], bullets = [];
+        let frameCount = 0;
+        let gunTimeLeft = 0;
+        
+        let lastGunSpawnScore = 0; 
+        let gunSpawnedInCurrentInterval = false;
+
+        const dino = {
+            x: 50, y: 0, dy: 0,
+            width: 44, height: 47,
+            jumpForce: 12, gravity: 0.6,
+            grounded: false, isDucking: false,
+            update() {
+                this.dy += this.gravity;
+                if (this.isDucking && !this.grounded) this.dy += 0.8;
+                this.y += this.dy;
+
+                const baseH = this.isDucking ? 30 : 47;
+                if (this.y + baseH > canvas.height - 10) {
+                    this.y = canvas.height - 10 - baseH;
+                    this.dy = 0;
+                    this.grounded = true;
+                } else {
+                    this.grounded = false;
+                }
+            },
+            draw() {
+                const config = SHOP_ITEMS.find(i => i.id === gameState.equipped) || SHOP_ITEMS[0];
+                ctx.save();
+                
+                let s;
+                // 修正動畫邏輯：使用固定的畫格切換時間
+                // 每 10 幀切換一次腳，確保是輪流踩踏而不是閃爍
+                const isFootToggle = Math.floor(frameCount / 10) % 2 === 0;
+
+                if (isGameOver) {
+                    s = SPRITES.DINO_CRASH;
+                } else if (this.isDucking) {
+                    s = isFootToggle ? SPRITES.DINO_DUCK1 : SPRITES.DINO_DUCK2;
+                } else if (!this.grounded) {
+                    s = SPRITES.DINO_IDLE; // 跳躍時保持靜止
+                } else {
+                    s = isFootToggle ? SPRITES.DINO_RUN1 : SPRITES.DINO_RUN2;
+                }
+
+                if (config.filter !== 'none') {
+                    ctx.filter = config.filter;
+                }
+                
+                ctx.drawImage(spriteSheet, s.x, s.y, s.w, s.h, this.x, this.y, s.w, s.h);
+                
+                ctx.filter = 'none';
+                const bob = (this.grounded && !this.isDucking && isFootToggle) ? 2 : 0;
+
+                // 畫槍枝 (修正方向：槍口朝右)
+                if (gunTimeLeft > 0 && !isGameOver) {
+                    ctx.fillStyle = '#333';
+                    const gunX = this.isDucking ? this.x + 40 : this.x + 35;
+                    const gunY = this.isDucking ? this.y + 12 : this.y + 22 + bob;
+                    
+                    // 繪製槍身 (長方形朝右)
+                    ctx.fillRect(gunX, gunY, 18, 7); 
+                    // 繪製握把 (垂直小塊)
+                    ctx.fillRect(gunX, gunY + 4, 6, 8); 
+                    
+                    if (frameCount % 15 === 0) {
+                        bullets.push({ x: gunX + 18, y: gunY + 2, w: 8, h: 3 });
+                    }
+                }
+
+                // 配件
+                if (config.extra === 'glasses') {
+                    ctx.fillStyle = '#111';
+                    const gx = this.isDucking ? this.x + 38 : this.x + 32;
+                    const gy = this.isDucking ? this.y + 9 : this.y + 11 + bob;
+                    ctx.fillRect(gx, gy, 14, 5);
+                } else if (config.extra === 'hat') {
+                    ctx.fillStyle = '#222';
+                    const hx = this.isDucking ? this.x + 25 : this.x + 18;
+                    const hy = this.isDucking ? this.y - 14 : this.y - 18 + bob;
+                    ctx.fillRect(hx - 5, hy + 12, 30, 3);
+                    ctx.fillRect(hx, hy, 20, 12);
+                } else if (config.extra === 'bow') {
+                    ctx.fillStyle = '#ff69b4';
+                    const bx = this.isDucking ? this.x + 22 : this.x + 18;
+                    const by = this.isDucking ? this.y + 12 : this.y + 22 + bob;
+                    ctx.fillRect(bx, by, 5, 5);
+                    ctx.fillRect(bx + 8, by, 5, 5);
+                    ctx.fillStyle = '#ffb6c1';
+                    ctx.fillRect(bx + 4, by + 1, 5, 3);
+                }
+                
+                ctx.restore();
+            }
+        };
+
+        function spawnPowerup() {
+            const currentInterval = Math.floor(score / 500);
+            if (currentInterval > Math.floor(lastGunSpawnScore / 500)) {
+                gunSpawnedInCurrentInterval = false;
+            }
+
+            if (!gunSpawnedInCurrentInterval && Math.random() < 0.005) {
+                const alreadyHas = powerups.some(p => p.type === 'gun');
+                if (!alreadyHas) {
+                    powerups.push({ 
+                        type: 'gun', 
+                        x: canvas.width, 
+                        y: canvas.height - 80, 
+                        w: 25, h: 25 
+                    });
+                    gunSpawnedInCurrentInterval = true;
+                    lastGunSpawnScore = score;
+                }
+            }
+        }
+
+        function createObstacle() {
+            const minSpace = 350 + gameSpeed * 5;
+            if (obstacles.length > 0 && obstacles[obstacles.length-1].x > canvas.width - minSpace) return;
+            if (Math.random() > 0.02) return;
+
+            const isBird = score > 150 && Math.random() > 0.7;
+            if (isBird) {
+                const h = [65, 105, 145][Math.floor(Math.random()*3)];
+                obstacles.push({ type: 'bird', x: canvas.width, y: canvas.height - h, w: 46, h: 30 });
+            } else {
+                const isLarge = Math.random() > 0.6;
+                const s = isLarge ? SPRITES.CACTUS_L : SPRITES.CACTUS_S;
+                obstacles.push({ type: 'cactus', x: canvas.width, y: canvas.height - 10 - s.h, w: s.w, h: s.h, sprite: s });
+            }
+        }
+
+        function update() {
+            if (isGameOver) return;
+            frameCount++;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            groundX = (groundX - gameSpeed) % 600;
+            ctx.drawImage(spriteSheet, SPRITES.GROUND.x, SPRITES.GROUND.y, 600, 12, groundX, canvas.height - 15, 600, 12);
+            ctx.drawImage(spriteSheet, SPRITES.GROUND.x, SPRITES.GROUND.y, 600, 12, groundX + 600, canvas.height - 15, 600, 12);
+
+            if (gunTimeLeft > 0) {
+                gunTimeLeft -= 1/60;
+                gunTimerUI.style.display = 'block';
+                gunSecSpan.innerText = Math.ceil(gunTimeLeft);
+                if (gunTimeLeft <= 0) gunTimerUI.style.display = 'none';
+            }
+
+            dino.update();
+            dino.draw();
+
+            spawnPowerup();
+            powerups.forEach((p, i) => {
+                p.x -= gameSpeed;
+                ctx.fillStyle = '#e67e22';
+                ctx.beginPath();
+                ctx.roundRect(p.x, p.y, p.w, p.h, 5);
+                ctx.fill();
+                ctx.fillStyle = 'white';
+                ctx.font = '16px serif';
+                ctx.fillText('🔫', p.x + 2, p.y + 18);
+                
+                if (dino.x < p.x + p.w && dino.x + dino.width > p.x && dino.y < p.y + p.h && dino.y + dino.height > p.y) {
+                    gunTimeLeft = 10;
+                    powerups.splice(i, 1);
+                }
+                if (p.x < -50) powerups.splice(i, 1);
+            });
+
+            bullets.forEach((b, i) => {
+                b.x += 12;
+                ctx.fillStyle = '#f1c40f';
+                ctx.fillRect(b.x, b.y, b.w, b.h);
+                if (b.x > canvas.width) bullets.splice(i, 1);
+            });
+
+            createObstacle();
+            obstacles.forEach((o, i) => {
+                o.x -= gameSpeed;
+                
+                bullets.forEach((b, bi) => {
+                    if (b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y) {
+                        obstacles.splice(i, 1);
+                        bullets.splice(bi, 1);
+                    }
+                });
+
+                if (o.type === 'cactus') {
+                    ctx.drawImage(spriteSheet, o.sprite.x, o.sprite.y, o.sprite.w, o.sprite.h, o.x, o.y, o.w, o.h);
+                } else {
+                    const s = (Math.floor(frameCount/10) % 2 === 0) ? SPRITES.BIRD1 : SPRITES.BIRD2;
+                    ctx.drawImage(spriteSheet, s.x, s.y, s.w, s.h, o.x, o.y, o.w, o.h);
+                }
+
+                const dH = dino.isDucking ? 20 : 42;
+                const dW = dino.isDucking ? 50 : 35;
+                const dY = (dino.isDucking && dino.grounded) ? canvas.height - 10 - 20 : dino.y + 5;
+                const dX = dino.x + 5;
+
+                if (dX < o.x + o.w - 5 && dX + dW > o.x + 5 && dY < o.y + o.h - 5 && dY + dH > o.y + 5) {
+                    gameOver();
+                }
+                
+                if (o.x < -100) obstacles.splice(i, 1);
+            });
+
+            scoreCounter += gameSpeed * 0.05;
+            if (scoreCounter >= 1) {
+                const prevScore = score;
+                score += Math.floor(scoreCounter);
+                scoreCounter %= 1;
+                if (Math.floor(score / 100) > Math.floor(prevScore / 100)) {
+                    gameState.coins += 100;
+                    saveGame();
+                    scoreBoard.classList.add('flashing');
+                    setTimeout(() => scoreBoard.classList.remove('flashing'), 800);
+                }
+                gameSpeed += 0.0007;
+            }
+
+            scoreBoard.innerText = `HI ${highScore.toString().padStart(5, '0')} ${score.toString().padStart(5, '0')}`;
+            animationId = requestAnimationFrame(update);
+        }
+
+        function gameOver() {
+            isGameOver = true;
+            gunTimeLeft = 0;
+            gunTimerUI.style.display = 'none';
+            cancelAnimationFrame(animationId);
+            if (score > highScore) highScore = score;
+            dino.draw(); 
+            overlay.style.display = 'flex';
+            saveGame();
+        }
+
+        function saveGame() {
+            localStorage.setItem('dino_coins', gameState.coins);
+            localStorage.setItem('dino_owned', JSON.stringify(gameState.ownedItems));
+            localStorage.setItem('dino_equipped', gameState.equipped);
+            coinCountSpan.innerText = gameState.coins;
+        }
+
+        function renderCloset() {
+            const container = document.getElementById('closet-items');
+            document.getElementById('modal-coin-count').innerText = gameState.coins;
+            container.innerHTML = '';
+            SHOP_ITEMS.forEach(item => {
+                const isOwned = gameState.ownedItems.includes(item.id);
+                const isActive = gameState.equipped === item.id;
+                const card = document.createElement('div');
+                card.className = `item-card ${isActive ? 'active' : ''}`;
+                card.innerHTML = `<div>${item.name}</div><div style="font-size:0.75rem;color:#d4af37;">${isOwned ? '已解鎖' : '🪙' + item.price}</div>`;
+                card.onclick = () => {
+                    if (isOwned) gameState.equipped = item.id;
+                    else if (gameState.coins >= item.price) {
+                        gameState.coins -= item.price;
+                        gameState.ownedItems.push(item.id);
+                        gameState.equipped = item.id;
+                    }
+                    saveGame(); renderCloset();
+                };
+                container.appendChild(card);
+            });
+        }
+
+        openClosetBtn.onclick = () => { closetModal.style.display = 'block'; renderCloset(); };
+        closeClosetBtn.onclick = () => closetModal.style.display = 'none';
+        restartBtn.onclick = () => {
+            score = 0; scoreCounter = 0; gameSpeed = 6; obstacles = []; powerups = []; bullets = [];
+            dino.y = 0; dino.dy = 0; isGameOver = false; gunTimeLeft = 0; 
+            lastGunSpawnScore = 0; gunSpawnedInCurrentInterval = false;
+            overlay.style.display = 'none';
+            update();
+        };
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' || e.code === 'ArrowUp') {
+                if (isGameOver && closetModal.style.display !== 'block') restartBtn.click();
+                else if (dino.grounded) dino.dy = -dino.jumpForce;
+                e.preventDefault();
+            }
+            if (e.code === 'ArrowDown') { dino.isDucking = true; e.preventDefault(); }
+        });
+        window.addEventListener('keyup', (e) => { if (e.code === 'ArrowDown') dino.isDucking = false; });
+
+        spriteSheet.onload = () => { saveGame(); update(); };
+    </script>
+</body>
+</html>
